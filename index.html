@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Snowfall — Pure Black Winter</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000!important;color:#eee;font-family:system-ui,"Yu Gothic UI",sans-serif}
+#scene{position:fixed;inset:0;background:#000!important;overflow:hidden}canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#hud{position:absolute;left:18px;top:16px;display:flex;gap:8px;align-items:center;transition:opacity .3s}
+#fps{position:absolute;right:18px;bottom:18px;padding:8px 11px;border:1px solid rgba(255,255,255,.22);border-radius:9px;background:rgba(15,15,15,.72);color:#fff;font:12px ui-monospace,Consolas,monospace;backdrop-filter:blur(8px);pointer-events:none}
+#fps b{font-size:15px;margin-right:3px}
+button{color:#f4f4f4;background:rgba(20,20,20,.82);border:1px solid #555;border-radius:9px;padding:9px 13px;cursor:pointer}
+button:hover{background:#333}#settings{position:absolute;right:18px;top:18px;width:min(310px,calc(100vw - 36px));padding:16px;border:1px solid #555;border-radius:13px;background:rgba(12,12,12,.94);display:none}
+#settings.open{display:block}.control{display:grid;gap:7px;margin:13px 0;font-size:13px;color:#ddd}input{width:100%;accent-color:#ddd}
+.line{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#hint{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);font-size:12px;color:#aaa;text-shadow:0 1px 4px #000;white-space:nowrap;transition:opacity .3s}
+.hidden-ui #hud,.hidden-ui #hint,.hidden-ui #fps{opacity:0;pointer-events:none}
+</style></head>
+<body><div id="scene"><canvas id="snow"></canvas><canvas id="ground"></canvas>
+<div id="fps"><b id="fpsValue">0</b> FPS</div>
+<div id="hud"><button id="toggle">Ⅱ 一時停止</button><button id="settingBtn">⚙ 設定</button><button id="full">⛶ 全画面</button><button id="hide">UIを隠す</button></div>
+<div id="settings"><div class="line"><b>雪の設定</b><button id="close">閉じる</button></div>
+<label class="control"><span class="line">雪の量 <b id="amountVal">1600</b></span><input id="amount" type="range" min="100" max="50000" step="50" value="5000"></label>
+<label class="control"><span class="line">降る速さ <b id="speedVal">50</b></span><input id="speed" type="range" min="10" max="100" value="35"></label>
+<label class="control"><span class="line">風の強さ（最大） <b id="windVal">35</b></span><input id="wind" type="range" min="0" max="1000" value="500"></label><div class="control"><span class="line">現在の風 <b id="windNowLabel">無風</b></span><div style="height:7px;background:#333;border-radius:8px;overflow:hidden"><div id="windMeter" style="height:100%;width:0;background:#eee;border-radius:8px;transition:width .2s"></div></div></div>
+<label class="control"><span class="line">雪の大きさ <b id="sizeVal">100%</b></span><input id="size" type="range" min="40" max="200" value="100"></label>
+<label class="control"><span class="line">積雪ペース <b id="pileVal">標準</b></span><input id="pile" type="range" min="0" max="100" value="0"></label>
+<button id="clear">積もった雪をリセット</button></div>
+<div id="hint">クリックでUI表示切替 ・ Fキーで全画面 ・ Spaceで一時停止</div></div>
+<script>
+(()=>{
+const $=id=>document.getElementById(id),scene=$('scene'),snow=$('snow'),ground=$('ground'),ctx=snow.getContext('2d'),g=ground.getContext('2d');
+let w=0,h=0,dpr=1,flakes=[],running=false,last=0,raf=0,hidden=false,fpsFrames=0,fpsElapsed=0,fpsValue=0;
+let cfg={amount:0,speed:0,wind:0,size:0,pile:0},windNow=0,windTarget=0,windTimer=0,windDir=1;
+const SETTINGS_KEY='snowfall_settings_v1';
+function loadSavedSettings(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(SETTINGS_KEY)||'null');
+  if(!saved||typeof saved!=='object')return;
+  for(const key of ['amount','speed','wind','size','pile']){
+   const input=$(key);
+   if(Number.isFinite(saved[key])){
+    const min=Number(input.min),max=Number(input.max);
+    input.value=String(Math.max(min,Math.min(max,saved[key])));
+   }
+  }
+ }catch(error){/* Storage may be unavailable for some file:// browser contexts. */}
+}
+function saveSettings(){
+ try{
+  const values={};
+  for(const key of ['amount','speed','wind','size','pile'])values[key]=Number($(key).value);
+  localStorage.setItem(SETTINGS_KEY,JSON.stringify(values));
+ }catch(error){/* Keep the simulator working even if storage is blocked. */}
+}
+
+let snowline=[],groundW=0,accum=0;
+const rand=(a,b)=>a+Math.random()*(b-a),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function resize(){let oldW=groundW,old=snowline.slice();dpr=Math.min(devicePixelRatio||1,2);w=innerWidth;h=innerHeight;for(let c of [snow,ground]){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr);c.style.width=w+'px';c.style.height=h+'px'}ctx.setTransform(dpr,0,0,dpr,0,0);g.setTransform(dpr,0,0,dpr,0,0);
+ groundW=Math.max(1,Math.ceil(w/5));snowline=Array.from({length:groundW},(_,i)=>old.length?old[Math.min(old.length-1,Math.floor(i*old.length/groundW))]||0:0);makeFlakes();drawGround()}
+function makeFlakes(){flakes=Array.from({length:cfg.amount},()=>({
+ x:rand(0,w),y:rand(0,h),
+ r:rand(.45,2.2)*cfg.size/100,
+ vy:rand(.45,1.5),vx:rand(-.3,.3),
+ phase:rand(0,Math.PI*2),alpha:rand(.3,.95),depth:Math.random(),
+ // Each particle has different inertia and wind sensitivity.
+ windResponse:rand(.25,1.8),windInertia:rand(450,2200),
+ localWind:rand(-.12,.12),gustOffset:rand(-.35,.35),
+ turbulence:rand(.5,1.7),turbulencePhase:rand(0,Math.PI*2),
+ lateralVelocity:rand(-.15,.15)
+ }))}
+function surfaceAt(x){return h-(snowline[clamp(Math.floor(x/5),0,groundW-1)]||0)}
+function addSnow(x,amount){
+ let i=clamp(Math.floor(x/5),0,groundW-1);
+ const spread=[.18,.42,.72,1,.72,.42,.18];
+ for(let k=-3;k<=3;k++){let p=i+k;if(p>=0&&p<groundW)snowline[p]=Math.min(h*.28,snowline[p]+amount*spread[k+3])}
+ // A light local relaxation makes neighboring columns settle into a smoother slope.
+ for(let pass=0;pass<2;pass++){
+  let copy=snowline.slice();
+  for(let p=Math.max(1,i-4);p<Math.min(groundW-1,i+5);p++)
+   snowline[p]=copy[p]*.56+(copy[p-1]+copy[p+1])*.22;
+ }
+ }
+function drawGround(){
+ g.clearRect(0,0,w,h);g.beginPath();g.moveTo(0,h);
+ g.lineTo(0,h-snowline[0]);
+ for(let i=0;i<groundW-1;i++){
+  let x=(i+1)*5,y=h-snowline[i],nx=(i+1)*5,ny=h-snowline[i+1];
+  g.quadraticCurveTo(x,y,(x+nx)/2,(y+ny)/2);
+ }
+ g.lineTo(w,h-snowline[groundW-1]);g.lineTo(w,h);g.closePath();
+ g.fillStyle='#f4f7fa';g.shadowColor='rgba(255,255,255,.18)';g.shadowBlur=5;g.fill();g.shadowBlur=0;
+ }
+function updateWind(dt){windTimer-=dt;if(windTimer<=0){windTimer=rand(5,11);let intensity=cfg.wind/100;windDir=Math.random()<.5?-1:1;windTarget=windDir*intensity*rand(.55,1.35)}let ease=1-Math.exp(-dt/1200);windNow+=(windTarget-windNow)*ease}
+function frame(t){
+ if(!running)return;
+ if(!last)last=t;
+ let rawDt=t-last,dt=Math.min(50,rawDt);last=t;
+ // Measure actual requestAnimationFrame cadence over a rolling half-second window.
+ if(rawDt>0){fpsFrames++;fpsElapsed+=rawDt;}
+ if(fpsElapsed>=500){
+  fpsValue=Math.round(fpsFrames*1000/fpsElapsed);
+  $('fpsValue').textContent=String(fpsValue);
+  fpsFrames=0;fpsElapsed=0;
+ }
+ let factor=dt/16.67;updateWind(dt);ctx.clearRect(0,0,w,h);
+let fallSpeed=cfg.speed/50,wind=windNow*3.8;
+for(let f of flakes){
+ f.phase+=.012*factor;
+ f.turbulencePhase+=.018*factor*f.turbulence;
+ // Local wind differs per flake and catches up at its own rate.
+ let desiredWind=windNow*f.windResponse+f.gustOffset*.18+Math.sin(f.turbulencePhase)*.12*f.turbulence;
+ let response=1-Math.exp(-dt/f.windInertia);
+ f.localWind+=(desiredWind-f.localWind)*response;
+ // Wind pushes sideways with inertia; small flakes react more, heavy flakes lag.
+ let targetLateral=f.localWind*2.7+Math.sin(f.phase)*.16*f.turbulence+f.vx;
+ f.lateralVelocity+=(targetLateral-f.lateralVelocity)*Math.min(1,.035*factor*f.windResponse);
+ f.x+=f.lateralVelocity*fallSpeed*factor;
+ f.y+=(f.vy+.45+f.depth*1.2)*fallSpeed*factor;
+ if(f.x>w+12)f.x=-12;if(f.x< -12)f.x=w+12;
+ if(f.y>=surfaceAt(f.x)-f.r){let pileRate=cfg.pile/50;if(pileRate>0)addSnow(f.x,(.025+.055*f.depth)*pileRate*(.5+fallSpeed*.5));f.y=rand(-h*.12,-4);f.x=rand(0,w);f.lateralVelocity=rand(-.2,.2)}
+ let r=f.r*(.65+f.depth*.6);ctx.beginPath();ctx.fillStyle=`rgba(255,255,255,${f.alpha*(.55+f.depth*.45)})`;ctx.arc(f.x,f.y,r,0,Math.PI*2);ctx.fill()}
+let windPct=Math.round(Math.abs(windNow)*100);$('windNowLabel').textContent=(windNow<-.08?'← ':windNow>.08?'→ ':'ほぼ無風 ')+windPct+'%';$('windMeter').style.width=windPct+'%';drawGround();raf=requestAnimationFrame(frame)}
+function start(){if(running)return;running=true;last=0;$('toggle').textContent='Ⅱ 一時停止';raf=requestAnimationFrame(frame)}
+function pause(){running=false;cancelAnimationFrame(raf);$('toggle').textContent='▶ 再開'}
+function update(){for(let k of ['amount','speed','wind','size','pile'])cfg[k]=+$ (k).value;$('amountVal').textContent=cfg.amount;$('speedVal').textContent=cfg.speed;$('windVal').textContent=cfg.wind;$('sizeVal').textContent=cfg.size+'%';$('pileVal').textContent=cfg.pile===0?'なし':cfg.pile<30?'ゆっくり':cfg.pile<70?'標準':'速い';if(kNeedsRebuild())makeFlakes()}
+let oldAmount=cfg.amount,oldSize=cfg.size;function kNeedsRebuild(){let changed=oldAmount!==cfg.amount||oldSize!==cfg.size;oldAmount=cfg.amount;oldSize=cfg.size;return changed}
+// Restore saved slider preferences first; HTML value attributes remain the defaults.
+ loadSavedSettings();
+ // Synchronize the simulation and labels with the restored input values.
+ for(let k of ['amount','speed','wind','size','pile'])cfg[k]=+$(k).value;
+ $('amountVal').textContent=cfg.amount;
+ $('speedVal').textContent=cfg.speed;
+ $('windVal').textContent=cfg.wind;
+ $('sizeVal').textContent=cfg.size+'%';
+ $('pileVal').textContent=cfg.pile===0?'なし':cfg.pile<30?'ゆっくり':cfg.pile<70?'標準':'速い';
+ $('toggle').onclick=()=>running?pause():start();$('settingBtn').onclick=()=>$('settings').classList.toggle('open');$('close').onclick=()=>$('settings').classList.remove('open');
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen?.():document.documentElement.requestFullscreen?.();
+$('hide').onclick=()=>{hidden=!hidden;scene.classList.toggle('hidden-ui',hidden);$('hide').textContent=hidden?'UIを表示':'UIを隠す'};
+for(let k of ['amount','speed','wind','size','pile']){
+ $(k).oninput=()=>{update();saveSettings();};
+ $(k).onchange=saveSettings;
+}
+$('clear').onclick=()=>{snowline.fill(0);drawGround()};
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&!['INPUT','BUTTON'].includes(e.target.tagName)){e.preventDefault();running?pause():start()}if(e.key.toLowerCase()==='f')$('full').click()});
+scene.addEventListener('click',e=>{if(e.target===snow||e.target===ground){hidden=!hidden;scene.classList.toggle('hidden-ui',hidden)}});
+window.addEventListener('resize',resize);resize();start();
+})();
+</script></body></html>
